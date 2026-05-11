@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PDF扫描智能纠偏系统</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <div class="logo">
+                <svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <rect width="40" height="40" rx="8" fill="#2563EB"/>
+                    <path d="M12 8H24L28 12V32H12V8Z" stroke="white" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M24 8V12H28" stroke="white" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M17 18L14 21L17 24" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M23 18H26" stroke="white" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M23 22H26" stroke="white" stroke-width="2" stroke-linecap="round"/>
+                    <path d="M23 26H26" stroke="white" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <h1>PDF扫描智能纠偏系统</h1>
+            </div>
+            <p class="subtitle">自动检测并修复扫描件的常见问题，实时可视化修复全过程</p>
+        </header>
+
+        <main class="main-content">
+            <section id="uploadSection" class="upload-section">
+                <div class="upload-area" id="uploadArea">
+                    <div class="upload-icon">
+                        <svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M32 44V20M32 20L22 30M32 20L42 30" stroke="#2563EB" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+                            <path d="M52 40V48C52 50.2091 50.2091 52 48 52H16C13.7909 52 12 50.2091 12 48V40" stroke="#2563EB" stroke-width="3" stroke-linecap="round"/>
+                        </svg>
+                    </div>
+                    <p class="upload-text">拖拽PDF文件到此处</p>
+                    <p class="upload-hint">或点击选择文件（最大100页）</p>
+                    <input type="file" id="fileInput" accept=".pdf" hidden>
+                    <button class="btn btn-primary" id="selectBtn">选择PDF文件</button>
+                </div>
+                <div class="upload-progress" id="uploadProgress" style="display: none;">
+                    <div class="progress-bar">
+                        <div class="progress-fill" id="uploadProgressFill"></div>
+                    </div>
+                    <p class="progress-text" id="uploadProgressText">上传中...</p>
+                </div>
+            </section>
+
+            <section id="processingSection" class="processing-section" style="display: none;">
+                <div class="file-info">
+                    <span class="file-name" id="fileName"></span>
+                    <span class="file-pages" id="filePages"></span>
+                </div>
+
+                <div class="comparison-view">
+                    <div class="comparison-panel">
+                        <div class="panel-header">
+                            <span class="panel-title">原始文档</span>
+                        </div>
+                        <div class="panel-content">
+                            <canvas id="originalCanvas"></canvas>
+                            <div class="canvas-placeholder" id="originalPlaceholder">
+                                <p>等待处理...</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="comparison-arrow">
+                        <svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M10 20H30M30 20L20 10M30 20L20 30" stroke="#2563EB" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                    </div>
+
+                    <div class="comparison-panel">
+                        <div class="panel-header">
+                            <span class="panel-title">修复后</span>
+                        </div>
+                        <div class="panel-content">
+                            <canvas id="processedCanvas"></canvas>
+                            <div class="canvas-placeholder" id="processedPlaceholder">
+                                <p>处理中...</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="processing-steps">
+                    <div class="steps-header">
+                        <h3>处理进度</h3>
+                        <span class="page-indicator" id="pageIndicator">第 1/15 页</span>
+                    </div>
+                    <div class="steps-container">
+                        <div class="step-item" data-step="1">
+                            <div class="step-icon">
+                                <span class="step-number">1</span>
+                                <div class="step-status"></div>
+                            </div>
+                            <div class="step-info">
+                                <span class="step-name">PDF拆分</span>
+                                <span class="step-detail"></span>
+                            </div>
+                        </div>
+                        <div class="step-item" data-step="2">
+                            <div class="step-icon">
+                                <span class="step-number">2</span>
+                                <div class="step-status"></div>
+                            </div>
+                            <div class="step-info">
+                                <span class="step-name">方向检测</span>
+                                <span class="step-detail"></span>
+                            </div>
+                        </div>
+                        <div class="step-item" data-step="3">
+                            <div class="step-icon">
+                                <span class="step-number">3</span>
+                                <div class="step-status"></div>
+                            </div>
+                            <div class="step-info">
+                                <span class="step-name">旋转转正</span>
+                                <span class="step-detail"></span>
+                            </div>
+                        </div>
+                        <div class="step-item" data-step="4">
+                            <div class="step-icon">
+                                <span class="step-number">4</span>
+                                <div class="step-status"></div>
+                            </div>
+                            <div class="step-info">
+                                <span class="step-name">倾斜检测</span>
+                                <span class="step-detail"></span>
+                            </div>
+                        </div>
+                        <div class="step-item" data-step="5">
+                            <div class="step-icon">
+                                <span class="step-number">5</span>
+                                <div class="step-status"></div>
+                            </div>
+                            <div class="step-info">
+                                <span class="step-name">倾斜校正</span>
+                                <span class="step-detail"></span>
+                            </div>
+                        </div>
+                        <div class="step-item" data-step="6">
+                            <div class="step-icon">
+                                <span class="step-number">6</span>
+                                <div class="step-status"></div>
+                            </div>
+                            <div class="step-info">
+                                <span class="step-name">透视校正</span>
+                                <span class="step-detail"></span>
+                            </div>
+                        </div>
+                        <div class="step-item" data-step="7">
+                            <div class="step-icon">
+                                <span class="step-number">7</span>
+                                <div class="step-status"></div>
+                            </div>
+                            <div class="step-info">
+                                <span class="step-name">对比度增强</span>
+                                <span class="step-detail"></span>
+                            </div>
+                        </div>
+                        <div class="step-item" data-step="8">
+                            <div class="step-icon">
+                                <span class="step-number">8</span>
+                                <div class="step-status"></div>
+                            </div>
+                            <div class="step-info">
+                                <span class="step-name">降噪处理</span>
+                                <span class="step-detail"></span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="processing-actions">
+                    <button class="btn btn-secondary" id="cancelBtn">取消</button>
+                </div>
+            </section>
+
+            <section id="resultSection" class="result-section" style="display: none;">
+                <div class="result-header">
+                    <div class="result-icon success">
+                        <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <circle cx="24" cy="24" r="20" stroke="#10B981" stroke-width="4"/>
+                            <path d="M16 24L22 30L32 18" stroke="#10B981" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                    </div>
+                    <h2>处理完成！</h2>
+                    <p class="result-info">共处理 <span id="resultPages">0</span> 页文档</p>
+                </div>
+
+                <div class="result-preview">
+                    <canvas id="resultCanvas"></canvas>
+                </div>
+
+                <div class="result-actions">
+                    <button class="btn btn-primary btn-large" id="downloadBtn">
+                        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M10 14V4M10 4L6 8M10 4L14 8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                            <path d="M2 14V16C2 17.1046 2.89543 18 4 18H16C17.1046 18 18 17.1046 18 16V14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                        </svg>
+                        下载修复后的PDF
+                    </button>
+                    <button class="btn btn-secondary btn-large" id="newFileBtn">
+                        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <path d="M4 6H12L16 10V16C16 17.1046 15.1046 18 14 18H4C2.89543 18 2 17.1046 2 16V6C2 4.89543 2.89543 4 4 4Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                            <path d="M8 4V10H14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                        处理新文件
+                    </button>
+                </div>
+            </section>
+
+            <section id="errorSection" class="error-section" style="display: none;">
+                <div class="error-icon">
+                    <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <circle cx="24" cy="24" r="20" stroke="#EF4444" stroke-width="4"/>
+                        <path d="M24 16V26" stroke="#EF4444" stroke-width="4" stroke-linecap="round"/>
+                        <circle cx="24" cy="32" r="2" fill="#EF4444"/>
+                    </svg>
+                </div>
+                <h2>处理失败</h2>
+                <p class="error-message" id="errorMessage"></p>
+                <button class="btn btn-secondary" id="retryBtn">重试</button>
+            </section>
+        </main>
+
+        <footer class="footer">
+            <p>所有文件处理均在本地完成，隐私安全 · 离线可用</p>
+        </footer>
+    </div>
+
+    <script src="js/app.js"></script>
+</body>
+</html>
