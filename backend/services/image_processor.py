@@ -1,158 +1,97 @@
 import cv2
 import numpy as np
-from PIL import Image, ImageEnhance
-from typing import Tuple, Optional
+from PIL import Image
+from typing import Optional
 
-def correct_rotation_pil(image: Image.Image, angle: int) -> Image.Image:
-    if angle == 0:
-        return image
-    rotation_map = {90: 270, 180: 180, 270: 90}
-    actual_angle = rotation_map.get(angle, 0)
-    return image.rotate(actual_angle, expand=True, fillcolor='white')
 
 def detect_skew_angle(image: np.ndarray) -> float:
+    """倾斜角度检测"""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
-    edges = cv2.Canny(gray, 50, 150, apertureSize=3)
-    lines = cv2.HoughLines(edges, 1, np.pi / 180, 200)
+
+    # 双边滤波保边去噪
+    gray = cv2.bilateralFilter(gray, 5, 50, 50)
+
+    # 自适应阈值增强文本线条
+    binary = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                   cv2.THRESH_BINARY_INV, 15, 8)
+
+    edges = cv2.Canny(binary, 30, 120, apertureSize=3)
+    lines = cv2.HoughLines(edges, 1, np.pi / 180, 100)
 
     if lines is None or len(lines) == 0:
         return 0.0
 
     angles = []
-    for line in lines[:50]:
+    for line in lines[:100]:
         rho, theta = line[0]
         angle = np.degrees(theta) - 90
-        if -45 <= angle <= 45:
+        if -30 <= angle <= 30:
             angles.append(angle)
 
     if not angles:
         return 0.0
 
-    median_angle = np.median(angles)
-    return float(median_angle)
+    return float(np.median(angles))
+
 
 def correct_skew(image: np.ndarray, angle: float) -> np.ndarray:
-    if abs(angle) < 0.5:
+    """倾斜校正，仅校正>0.2度的偏移"""
+    if abs(angle) < 0.2:
         return image
-    height, width = image.shape[:2]
-    center = (width // 2, height // 2)
-    rotation_matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
-    rotated = cv2.warpAffine(image, rotation_matrix, (width, height),
-                            borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
+    h, w = image.shape[:2]
+    center = (w // 2, h // 2)
+    matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
+    rotated = cv2.warpAffine(image, matrix, (w, h),
+                             borderMode=cv2.BORDER_CONSTANT,
+                             borderValue=(255, 255, 255))
     return rotated
 
-def perspective_correction(image: np.ndarray) -> np.ndarray:
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blurred, 50, 150)
-    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    if not contours:
-        return image
-
-    largest_contour = max(contours, key=cv2.contourArea)
-    peri = cv2.arcLength(largest_contour, True)
-    approx = cv2.approxPolyDP(largest_contour, 0.02 * peri, True)
-
-    if len(approx) == 4:
-        pts = approx.reshape(4, 2)
-        pts_sorted = np.zeros((4, 2), dtype=np.float32)
-        s = pts.sum(axis=1)
-        pts_sorted[0] = pts[np.argmin(s)]
-        pts_sorted[2] = pts[np.argmax(s)]
-        diff = np.diff(pts, axis=1)
-        pts_sorted[1] = pts[np.argmin(diff)]
-        pts_sorted[3] = pts[np.argmax(diff)]
-
-        (tl, tr, br, bl) = pts_sorted
-        width_a = np.sqrt(((br[0] - bl[0]) ** 2) + ((br[1] - bl[1]) ** 2))
-        width_b = np.sqrt(((tr[0] - tl[0]) ** 2) + ((tr[1] - tl[1]) ** 2))
-        max_width = max(int(width_a), int(width_b))
-        height_a = np.sqrt(((tr[0] - br[0]) ** 2) + ((tr[1] - br[1]) ** 2))
-        height_b = np.sqrt(((tl[0] - bl[0]) ** 2) + ((tl[1] - bl[1]) ** 2))
-        max_height = max(int(height_a), int(height_b))
-
-        dst = np.array([[0, 0], [max_width - 1, 0], [max_width - 1, max_height - 1], [0, max_height - 1]], dtype=np.float32)
-        matrix = cv2.getPerspectiveTransform(pts_sorted, dst)
-        corrected = cv2.warpPerspective(image, matrix, (max_width, max_height),
-                                        borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
-        return corrected
-
-    return image
-
-def enhance_contrast(image: np.ndarray) -> np.ndarray:
-    if len(image.shape) == 3:
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    else:
-        gray = image
-
-    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
-    enhanced = clahe.apply(gray)
-
-    if len(image.shape) == 3:
-        result = cv2.cvtColor(enhanced, cv2.COLOR_GRAY2BGR)
-        return result
-    return enhanced
 
 def denoise_image(image: np.ndarray) -> np.ndarray:
+    """轻度降噪"""
     if len(image.shape) == 2:
-        denoised = cv2.medianBlur(image, 3)
+        return cv2.fastNlMeansDenoising(image, None, 7, 7, 21)
     else:
-        denoised = cv2.fastNlMeansDenoisingColored(image, None, 10, 10, 7, 21)
-    return denoised
+        return cv2.fastNlMeansDenoisingColored(image, None, 3, 3, 7, 21)
 
-def crop_and_center(image: np.ndarray, margin: int = 50) -> np.ndarray:
+
+def enhance_contrast(image: np.ndarray) -> np.ndarray:
+    """温和对比度增强"""
     if len(image.shape) == 3:
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+        l, a, b = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=1.0, tileGridSize=(16, 16))
+        l = clahe.apply(l)
+        lab = cv2.merge((l, a, b))
+        return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
     else:
-        gray = image
+        clahe = cv2.createCLAHE(clipLimit=1.0, tileGridSize=(16, 16))
+        return clahe.apply(image)
 
-    _, binary = cv2.threshold(gray, 250, 255, cv2.THRESH_BINARY_INV)
-    contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    if not contours:
-        return image
-
-    largest = max(contours, key=cv2.contourArea)
-    x, y, w, h = cv2.boundingRect(largest)
-
-    x = max(0, x - margin)
-    y = max(0, y - margin)
-    w = min(image.shape[1] - x, w + 2 * margin)
-    h = min(image.shape[0] - y, h + 2 * margin)
-
-    cropped = image[y:y+h, x:x+w]
-    return cropped
 
 def pil_to_cv2(pil_image: Image.Image) -> np.ndarray:
     return cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
+
 
 def cv2_to_pil(cv2_image: np.ndarray) -> Image.Image:
     if len(cv2_image.shape) == 2:
         return Image.fromarray(cv2_image)
     return Image.fromarray(cv2.cvtColor(cv2_image, cv2.COLOR_BGR2RGB))
 
-def process_page_full(image: np.ndarray, rotation_angle: int = 0) -> np.ndarray:
-    pil_image = Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if len(image.shape) == 3 else image)
 
-    if rotation_angle != 0:
-        rotation_map = {90: 270, 180: 180, 270: 90}
-        actual_angle = rotation_map.get(rotation_angle, 0)
-        pil_image = pil_image.rotate(actual_angle, expand=True, fillcolor='white')
+def process_page_full(image: np.ndarray) -> np.ndarray:
+    """页面处理管道: 降噪 → 倾斜校正 → 对比度增强"""
+    result = image.copy()
 
-    processed = np.array(pil_image)
-    if len(processed.shape) == 3:
-        processed = cv2.cvtColor(processed, cv2.COLOR_RGB2BGR)
+    # 1. 先降噪
+    result = denoise_image(result)
 
-    skew_angle = detect_skew_angle(processed)
-    processed = correct_skew(processed, skew_angle)
+    # 2. 倾斜检测 + 校正
+    skew_angle = detect_skew_angle(result)
+    if abs(skew_angle) > 0.2:
+        result = correct_skew(result, skew_angle)
 
-    processed = perspective_correction(processed)
+    # 3. 对比度增强
+    result = enhance_contrast(result)
 
-    processed = enhance_contrast(processed)
-
-    processed = denoise_image(processed)
-
-    processed = crop_and_center(processed)
-
-    return processed
+    return result

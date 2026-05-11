@@ -1,8 +1,10 @@
 const API_BASE = '/api';
 
-let currentTaskId = null;
-let eventSource = null;
-let currentImage = null;
+const state = {
+    taskId: null,
+    eventSource: null,
+    currentImage: null
+};
 
 const elements = {
     uploadSection: document.getElementById('uploadSection'),
@@ -33,10 +35,10 @@ const elements = {
 };
 
 function showSection(section) {
-    elements.uploadSection.style.display = 'none';
-    elements.processingSection.style.display = 'none';
-    elements.resultSection.style.display = 'none';
-    elements.errorSection.style.display = 'none';
+    [elements.uploadSection, elements.processingSection,
+     elements.resultSection, elements.errorSection].forEach(s => {
+        s.style.display = 'none';
+    });
     section.style.display = 'block';
 }
 
@@ -85,7 +87,7 @@ async function handleFileUpload(file) {
     }
 
     elements.uploadProgress.style.display = 'block';
-    elements.uploadProgressFill.style.width = '0%';
+    setProgressBar(0);
     elements.uploadProgressText.textContent = '上传中...';
 
     const formData = new FormData();
@@ -97,7 +99,7 @@ async function handleFileUpload(file) {
         xhr.upload.addEventListener('progress', (e) => {
             if (e.lengthComputable) {
                 const percent = (e.loaded / e.total) * 100;
-                elements.uploadProgressFill.style.width = percent + '%';
+                setProgressBar(percent);
                 elements.uploadProgressText.textContent = `上传中... ${Math.round(percent)}%`;
             }
         });
@@ -115,19 +117,23 @@ async function handleFileUpload(file) {
             xhr.send(formData);
         });
 
-        currentTaskId = response.task_id;
+        state.taskId = response.task_id;
         elements.fileName.textContent = response.filename;
         elements.filePages.textContent = `共 ${response.total_pages} 页`;
-        elements.uploadProgressFill.style.width = '100%';
+        setProgressBar(100);
         elements.uploadProgressText.textContent = '上传完成！';
 
         setTimeout(() => {
             startProcessing();
-        }, 500);
+        }, 300);
 
     } catch (error) {
         showError(error.message);
     }
+}
+
+function setProgressBar(percent) {
+    elements.uploadProgressFill.style.width = percent + '%';
 }
 
 function startProcessing() {
@@ -137,13 +143,13 @@ function startProcessing() {
 }
 
 function startSSEConnection() {
-    if (eventSource) {
-        eventSource.close();
+    if (state.eventSource) {
+        state.eventSource.close();
     }
 
-    eventSource = new EventSource(`${API_BASE}/progress/${currentTaskId}`);
+    state.eventSource = new EventSource(`${API_BASE}/progress/${state.taskId}`);
 
-    eventSource.onmessage = (event) => {
+    state.eventSource.onmessage = (event) => {
         try {
             const data = JSON.parse(event.data);
             handleProgress(data);
@@ -152,24 +158,36 @@ function startSSEConnection() {
         }
     };
 
-    eventSource.onerror = () => {
-        console.log('SSE连接断开');
+    state.eventSource.onerror = () => {
+        console.error('SSE连接断开');
+        if (state.eventSource) {
+            state.eventSource.close();
+            state.eventSource = null;
+        }
     };
 }
 
 function handleProgress(data) {
-    if (data.event === 'error') {
+    const eventType = data.event;
+
+    if (eventType === 'error') {
         showError(data.message);
         return;
     }
 
-    if (data.event === 'complete') {
-        completeProcessing();
+    if (eventType === 'complete') {
+        completeProcessing(data);
         return;
     }
 
-    if (data.event === 'progress') {
+    if (eventType === 'progress') {
         updateStep(data.step, data.step_name, data.status, data.progress, data.image);
+
+        // 降噪步骤展示原始图像用于左右对比
+        if (data.step === 2 && data.image && data.status === 'processing') {
+            displayImage(data.image, elements.originalCanvas);
+            elements.originalPlaceholder.classList.add('hidden');
+        }
     }
 }
 
@@ -177,8 +195,8 @@ function updateStep(step, stepName, status, progress, imageBase64) {
     const stepElement = document.querySelector(`.step-item[data-step="${step}"]`);
 
     if (stepElement) {
-        stepElement.classList.remove('completed', 'processing');
-        if (status === 'done' || status === 'completed') {
+        stepElement.classList.remove('completed', 'processing', 'active');
+        if (status === 'done') {
             stepElement.classList.add('completed');
         } else if (status === 'processing') {
             stepElement.classList.add('active', 'processing');
@@ -195,7 +213,7 @@ function updateStep(step, stepName, status, progress, imageBase64) {
         elements.pageIndicator.textContent = `第 ${current}/${total} 页`;
     }
 
-    if (imageBase64) {
+    if (imageBase64 && step >= 2) {
         displayImage(imageBase64, elements.processedCanvas);
         elements.processedPlaceholder.classList.add('hidden');
     }
@@ -215,23 +233,36 @@ function resetSteps() {
     elements.processedPlaceholder.classList.remove('hidden');
 }
 
-function completeProcessing() {
-    if (eventSource) {
-        eventSource.close();
-        eventSource = null;
+function completeProcessing(data) {
+    if (state.eventSource) {
+        state.eventSource.close();
+        state.eventSource = null;
     }
 
     showSection(elements.resultSection);
 
-    const task = getTaskInfo();
-    if (task) {
-        elements.resultPages.textContent = task.total_pages;
+    // 把最后一次处理后的图像复制到结果画布
+    if (elements.processedCanvas.width > 0) {
+        const ctx = elements.resultCanvas.getContext('2d');
+        elements.resultCanvas.width = elements.processedCanvas.width;
+        elements.resultCanvas.height = elements.processedCanvas.height;
+        ctx.drawImage(elements.processedCanvas, 0, 0);
+    }
+
+    getTaskInfo().then(task => {
+        if (task) {
+            elements.resultPages.textContent = task.total_pages;
+        }
+    });
+
+    if (data.total_pages) {
+        elements.resultPages.textContent = data.total_pages;
     }
 }
 
 async function getTaskInfo() {
     try {
-        const response = await fetch(`${API_BASE}/status/${currentTaskId}`);
+        const response = await fetch(`${API_BASE}/status/${state.taskId}`);
         return await response.json();
     } catch {
         return null;
@@ -272,42 +303,42 @@ function clearCanvas(canvas) {
 function showError(message) {
     elements.errorMessage.textContent = message;
     showSection(elements.errorSection);
-    if (eventSource) {
-        eventSource.close();
-        eventSource = null;
+    if (state.eventSource) {
+        state.eventSource.close();
+        state.eventSource = null;
     }
 }
 
 function initEventListeners() {
     elements.cancelBtn.addEventListener('click', async () => {
-        if (eventSource) {
-            eventSource.close();
-            eventSource = null;
+        if (state.eventSource) {
+            state.eventSource.close();
+            state.eventSource = null;
         }
-        if (currentTaskId) {
+        if (state.taskId) {
             try {
-                await fetch(`${API_BASE}/cleanup/${currentTaskId}`, { method: 'DELETE' });
+                await fetch(`${API_BASE}/cleanup/${state.taskId}`, { method: 'DELETE' });
             } catch (e) {
                 console.error('清理失败:', e);
             }
         }
-        currentTaskId = null;
+        state.taskId = null;
         showSection(elements.uploadSection);
     });
 
     elements.downloadBtn.addEventListener('click', () => {
-        if (currentTaskId) {
-            window.open(`${API_BASE}/download/${currentTaskId}`, '_blank');
+        if (state.taskId) {
+            window.open(`${API_BASE}/download/${state.taskId}`, '_blank');
         }
     });
 
     elements.newFileBtn.addEventListener('click', () => {
-        currentTaskId = null;
+        state.taskId = null;
         showSection(elements.uploadSection);
     });
 
     elements.retryBtn.addEventListener('click', () => {
-        currentTaskId = null;
+        state.taskId = null;
         showSection(elements.uploadSection);
     });
 }

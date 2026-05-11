@@ -1,12 +1,16 @@
 import asyncio
 import json
+import logging
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from backend.config import TEMP_DIR
 from backend.services.task_manager import task_manager, TaskStatus
 from backend.services.pdf_processor import pdf_processor
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
+
 
 @router.get("/progress/{task_id}")
 async def get_progress(task_id: str):
@@ -24,17 +28,16 @@ async def get_progress(task_id: str):
                         event = json.loads(event_data.strip())
                         yield f"data: {event_data.strip()}\n\n"
 
-                        if event.get('event') == 'complete' or event.get('status') == 'completed':
+                        if event.get('event') == 'complete':
                             break
                         if event.get('event') == 'error':
                             break
                     except json.JSONDecodeError:
+                        logger.warning(f"SSE JSON解析失败: {event_data[:100]}")
                         pass
             except Exception as e:
-                import traceback
-                print(f"处理错误: {e}")
-                print(traceback.format_exc())
-                yield f"data: {json.dumps({'event': 'error', 'message': str(e)})}\n\n"
+                logger.error(f"Task {task_id}: 处理异常: {e}", exc_info=True)
+                yield f"data: {json.dumps({'event': 'error', 'message': str(e)}, ensure_ascii=False)}\n\n"
         else:
             current_task = await task_manager.get_task(task_id)
             if current_task:
@@ -48,12 +51,12 @@ async def get_progress(task_id: str):
                     }
                     if step.image_base64:
                         data["image"] = step.image_base64
-                    yield f"data: {json.dumps(data)}\n\n"
+                    yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
 
                 if current_task.status == TaskStatus.COMPLETED:
-                    yield f"data: {json.dumps({'event': 'complete', 'download_url': f'/api/download/{task_id}', 'pages': current_task.total_pages})}\n\n"
+                    yield f"data: {json.dumps({'event': 'complete', 'download_url': f'/api/download/{task_id}', 'pages': current_task.total_pages}, ensure_ascii=False)}\n\n"
                 elif current_task.status == TaskStatus.FAILED:
-                    yield f"data: {json.dumps({'event': 'error', 'message': current_task.error_message})}\n\n"
+                    yield f"data: {json.dumps({'event': 'error', 'message': current_task.error_message or '未知错误'}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         event_generator(),
@@ -64,6 +67,7 @@ async def get_progress(task_id: str):
             "X-Accel-Buffering": "no"
         }
     )
+
 
 @router.get("/status/{task_id}")
 async def get_status(task_id: str):

@@ -3,26 +3,32 @@ import fitz
 import io
 import base64
 import json
-from typing import List, Tuple, AsyncGenerator, Optional
+import cv2
+import logging
+from typing import List, AsyncGenerator, Optional
 from PIL import Image
 from backend.config import TEMP_DIR, OUTPUT_DIR
 from backend.services.image_processor import (
-    pil_to_cv2, cv2_to_pil, process_page_full
+    pil_to_cv2, denoise_image, detect_skew_angle, correct_skew,
+    enhance_contrast
 )
 from backend.services.task_manager import task_manager, TaskStatus
+
+logger = logging.getLogger(__name__)
+
 
 class PDFProcessor:
     def __init__(self):
         pass
 
-    def get_pdf_info(self, pdf_path: str) -> Tuple[int, str]:
+    def get_pdf_info(self, pdf_path: str) -> tuple:
         doc = fitz.open(pdf_path)
         page_count = len(doc)
         filename = os.path.basename(pdf_path)
         doc.close()
         return page_count, filename
 
-    def pdf_to_images(self, pdf_path: str, dpi: int = 200) -> List[Image.Image]:
+    def pdf_to_images(self, pdf_path: str, dpi: int = 200) -> list:
         doc = fitz.open(pdf_path)
         images = []
         for page_num in range(len(doc)):
@@ -36,169 +42,111 @@ class PDFProcessor:
         doc.close()
         return images
 
+    def _yield_progress(self, step: int, step_name: str, status: str,
+                        progress: str = "", image_base64: Optional[str] = None,
+                        total_pages: Optional[int] = None) -> str:
+        data = {
+            "event": "progress",
+            "step": step,
+            "step_name": step_name,
+            "status": status,
+            "progress": progress,
+        }
+        if image_base64:
+            data["image"] = image_base64
+        if total_pages is not None:
+            data["total_pages"] = total_pages
+        return json.dumps(data, ensure_ascii=False) + "\n"
+
     async def process_pdf(
         self,
         task_id: str,
         pdf_path: str,
-        detect_rotation: bool = True
     ) -> AsyncGenerator[str, None]:
         try:
             await task_manager.update_status(task_id, TaskStatus.PROCESSING)
+            logger.info(f"Task {task_id}: 开始处理 PDF: {pdf_path}")
 
-            await task_manager.update_step(
-                task_id, 1, "PDF拆分", "processing"
-            )
-            yield json.dumps({"step": 1, "step_name": "PDF拆分", "status": "processing"}) + "\n"
+            # Step 1: PDF拆分
+            await task_manager.update_step(task_id, 1, "PDF拆分", "processing")
+            yield self._yield_progress(1, "PDF拆分", "processing")
 
             images = self.pdf_to_images(pdf_path)
             total_pages = len(images)
+            logger.info(f"Task {task_id}: 共 {total_pages} 页")
 
-            await task_manager.update_step(
-                task_id, 1, "PDF拆分", "done", f"{total_pages}/{total_pages}"
-            )
-            yield json.dumps({
-                "step": 1,
-                "step_name": "PDF拆分",
-                "status": "done",
-                "progress": f"{total_pages}/{total_pages}",
-                "total_pages": total_pages
-            }) + "\n"
+            await task_manager.update_step(task_id, 1, "PDF拆分", "done", f"{total_pages}/{total_pages}")
+            yield self._yield_progress(1, "PDF拆分", "done", f"{total_pages}/{total_pages}",
+                                       total_pages=total_pages)
 
             processed_images = []
             for page_idx, img in enumerate(images, 1):
-                await task_manager.update_step(
-                    task_id, 2, "方向检测", "processing", f"{page_idx}/{total_pages}"
-                )
-                yield json.dumps({
-                    "step": 2,
-                    "step_name": "方向检测",
-                    "status": "processing",
-                    "progress": f"{page_idx}/{total_pages}"
-                }) + "\n"
+                page_tag = f"{page_idx}/{total_pages}"
+                logger.info(f"Task {task_id}: 处理第 {page_tag} 页")
 
-                rotation_angle = 0
-                if detect_rotation:
-                    try:
-                        rotation_angle = self._detect_rotation_simple(img)
-                    except Exception:
-                        rotation_angle = 0
-
-                await task_manager.update_step(
-                    task_id, 3, "旋转转正", "processing", f"{page_idx}/{total_pages}",
-                    image_base64=self._image_to_base64(img)
-                )
-                yield json.dumps({
-                    "step": 3,
-                    "step_name": "旋转转正",
-                    "status": "processing",
-                    "progress": f"{page_idx}/{total_pages}",
-                    "rotation_angle": rotation_angle,
-                    "image": self._image_to_base64(img)
-                }) + "\n"
-
-                await task_manager.update_step(
-                    task_id, 4, "倾斜检测", "processing", f"{page_idx}/{total_pages}"
-                )
-                yield json.dumps({
-                    "step": 4,
-                    "step_name": "倾斜检测",
-                    "status": "processing",
-                    "progress": f"{page_idx}/{total_pages}"
-                }) + "\n"
-
-                await task_manager.update_step(
-                    task_id, 5, "倾斜校正", "processing", f"{page_idx}/{total_pages}"
-                )
-                yield json.dumps({
-                    "step": 5,
-                    "step_name": "倾斜校正",
-                    "status": "processing",
-                    "progress": f"{page_idx}/{total_pages}"
-                }) + "\n"
-
-                await task_manager.update_step(
-                    task_id, 6, "透视校正", "processing", f"{page_idx}/{total_pages}"
-                )
-                yield json.dumps({
-                    "step": 6,
-                    "step_name": "透视校正",
-                    "status": "processing",
-                    "progress": f"{page_idx}/{total_pages}"
-                }) + "\n"
-
+                original_base64 = self._image_to_base64(img)
                 cv2_image = pil_to_cv2(img)
-            try:
-                processed = process_page_full(cv2_image, rotation_angle)
-            except Exception as e:
-                import traceback
-                print(f"图像处理错误: {str(e)}")
-                print(traceback.format_exc())
-                processed = cv2_image
 
-                await task_manager.update_step(
-                    task_id, 7, "对比度增强", "done", f"{page_idx}/{total_pages}",
-                    image_base64=self._cv2_image_to_base64(processed)
-                )
-                yield json.dumps({
-                    "step": 7,
-                    "step_name": "对比度增强",
-                    "status": "done",
-                    "progress": f"{page_idx}/{total_pages}",
-                    "image": self._cv2_image_to_base64(processed)
-                }) + "\n"
+                # 展示原始图像用于对比
+                await task_manager.update_step(task_id, 2, "降噪处理", "processing", page_tag,
+                                               image_base64=original_base64)
+                yield self._yield_progress(2, "降噪处理", "processing", page_tag,
+                                           image_base64=original_base64)
 
-                await task_manager.update_step(
-                    task_id, 8, "降噪处理", "done", f"{page_idx}/{total_pages}",
-                    image_base64=self._cv2_image_to_base64(processed)
-                )
-                yield json.dumps({
-                    "step": 8,
-                    "step_name": "降噪处理",
-                    "status": "done",
-                    "progress": f"{page_idx}/{total_pages}",
-                    "image": self._cv2_image_to_base64(processed)
-                }) + "\n"
+                # Step 2: 降噪
+                cv2_image = denoise_image(cv2_image)
 
-                processed_images.append(processed)
+                denoised_base64 = self._cv2_image_to_base64(cv2_image)
+                await task_manager.update_step(task_id, 2, "降噪处理", "done", page_tag,
+                                               image_base64=denoised_base64)
+                yield self._yield_progress(2, "降噪处理", "done", page_tag,
+                                           image_base64=denoised_base64)
+
+                # Step 3: 倾斜校正
+                await task_manager.update_step(task_id, 3, "倾斜校正", "processing", page_tag)
+                yield self._yield_progress(3, "倾斜校正", "processing", page_tag)
+
+                skew_angle = detect_skew_angle(cv2_image)
+                if abs(skew_angle) > 0.2:
+                    cv2_image = correct_skew(cv2_image, skew_angle)
+                    logger.debug(f"Task {task_id}: 第{page_idx}页倾斜 {skew_angle:.2f}° 已校正")
+
+                await task_manager.update_step(task_id, 3, "倾斜校正", "done", page_tag)
+                yield self._yield_progress(3, "倾斜校正", "done", page_tag)
+
+                # Step 4: 对比度增强
+                await task_manager.update_step(task_id, 4, "对比度增强", "processing", page_tag)
+                yield self._yield_progress(4, "对比度增强", "processing", page_tag)
+
+                cv2_image = enhance_contrast(cv2_image)
+
+                processed_base64 = self._cv2_image_to_base64(cv2_image)
+                await task_manager.update_step(task_id, 4, "对比度增强", "done", page_tag,
+                                               image_base64=processed_base64)
+                yield self._yield_progress(4, "对比度增强", "done", page_tag,
+                                           image_base64=processed_base64)
+
+                processed_images.append(cv2_image)
 
             output_path = os.path.join(OUTPUT_DIR, f"{task_id}.pdf")
             self._images_to_pdf(processed_images, output_path)
             await task_manager.set_output_path(task_id, output_path)
             await task_manager.update_status(task_id, TaskStatus.COMPLETED)
+            logger.info(f"Task {task_id}: 处理完成, 输出: {output_path}")
 
             yield json.dumps({
-                "step": "complete",
-                "status": "completed",
-                "download_url": f"/download/{task_id}",
+                "event": "complete",
+                "download_url": f"/api/download/{task_id}",
                 "total_pages": total_pages
-            }) + "\n"
+            }, ensure_ascii=False) + "\n"
 
         except Exception as e:
+            logger.error(f"Task {task_id}: 处理失败: {e}", exc_info=True)
             await task_manager.set_error(task_id, str(e))
             yield json.dumps({
-                "step": "error",
-                "status": "failed",
+                "event": "error",
                 "message": str(e)
-            }) + "\n"
-
-    def _detect_rotation_simple(self, image: Image.Image) -> int:
-        import numpy as np
-        img_array = np.array(image.convert('L'))
-        h, w = img_array.shape
-
-        left_density = np.mean(img_array[:, :w//4])
-        right_density = np.mean(img_array[:, 3*w//4:])
-        top_density = np.mean(img_array[:h//4, :])
-        bottom_density = np.mean(img_array[3*h//4:, :])
-
-        if left_density < right_density:
-            return 90
-        elif right_density < left_density:
-            return 270
-        elif top_density < bottom_density:
-            return 180
-
-        return 0
+            }, ensure_ascii=False) + "\n"
 
     def _image_to_base64(self, image: Image.Image) -> str:
         buffered = io.BytesIO()
@@ -213,7 +161,7 @@ class PDFProcessor:
         pil_image = Image.fromarray(rgb_image)
         return self._image_to_base64(pil_image)
 
-    def _images_to_pdf(self, images: List, output_path: str):
+    def _images_to_pdf(self, images: list, output_path: str):
         pil_images = []
         for img in images:
             if len(img.shape) == 3:
@@ -229,5 +177,6 @@ class PDFProcessor:
                 append_images=pil_images[1:],
                 resolution=200.0
             )
+
 
 pdf_processor = PDFProcessor()

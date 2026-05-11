@@ -1,10 +1,14 @@
 import os
+import logging
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from backend.config import TEMP_DIR, OUTPUT_DIR
 from backend.services.task_manager import task_manager, TaskStatus
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
+
 
 @router.get("/download/{task_id}")
 async def download_pdf(task_id: str):
@@ -28,6 +32,7 @@ async def download_pdf(task_id: str):
         filename=download_name
     )
 
+
 @router.delete("/cleanup/{task_id}")
 async def cleanup_task(task_id: str):
     task = await task_manager.get_task(task_id)
@@ -41,5 +46,8 @@ async def cleanup_task(task_id: str):
 
     if task.output_path and os.path.exists(task.output_path):
         os.remove(task.output_path)
+
+    await task_manager.remove_task(task_id)
+    logger.info(f"Task {task_id}: 清理完成")
 
     return {"message": "清理完成"}
